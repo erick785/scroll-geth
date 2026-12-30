@@ -90,7 +90,6 @@ var (
 //  - dynamic dials are created from node discovery results. The dialer
 //    continuously reads candidate nodes from its input iterator and attempts
 //    to create peer connections to nodes arriving through the iterator.
-//
 type dialScheduler struct {
 	dialConfig
 	setupFunc   dialSetupFunc
@@ -130,15 +129,16 @@ type dialScheduler struct {
 type dialSetupFunc func(net.Conn, connFlag, *enode.Node) error
 
 type dialConfig struct {
-	self           enode.ID         // our own ID
-	maxDialPeers   int              // maximum number of dialed peers
-	maxActiveDials int              // maximum number of active dials
-	netRestrict    *netutil.Netlist // IP netrestrict list, disabled if nil
-	resolver       nodeResolver
-	dialer         NodeDialer
-	log            log.Logger
-	clock          mclock.Clock
-	rand           *mrand.Rand
+	self                  enode.ID         // our own ID
+	maxDialPeers          int              // maximum number of dialed peers
+	maxActiveDials        int              // maximum number of active dials
+	netRestrict           *netutil.Netlist // IP netrestrict list, disabled if nil
+	resolver              nodeResolver
+	dialer                NodeDialer
+	log                   log.Logger
+	clock                 mclock.Clock
+	dialHistoryExpiration time.Duration
+	rand                  *mrand.Rand
 }
 
 func (cfg dialConfig) withDefaults() dialConfig {
@@ -156,6 +156,15 @@ func (cfg dialConfig) withDefaults() dialConfig {
 		crand.Read(seedb)
 		seed := int64(binary.BigEndian.Uint64(seedb))
 		cfg.rand = mrand.New(mrand.NewSource(seed))
+	}
+	if cfg.dialHistoryExpiration == 0 {
+		cfg.dialHistoryExpiration = dialHistoryExpiration
+	}
+	if exp, err := experimentalDialHistoryExpiration(); err != nil {
+		cfg.log.Warn("Ignoring invalid experimental dial history expiration", "env", dialHistoryExpirationEnv, "err", err)
+	} else if exp > 0 {
+		cfg.dialHistoryExpiration = exp
+		cfg.log.Info("Experimental dial history expiration enabled", "duration", exp)
 	}
 	return cfg
 }
@@ -453,7 +462,7 @@ func (d *dialScheduler) removeFromStaticPool(idx int) {
 func (d *dialScheduler) startDial(task *dialTask) {
 	d.log.Trace("Starting p2p dial", "id", task.dest.ID(), "ip", task.dest.IP(), "flag", task.flags)
 	hkey := string(task.dest.ID().Bytes())
-	d.history.add(hkey, d.clock.Now().Add(dialHistoryExpiration))
+	d.history.add(hkey, d.clock.Now().Add(d.dialHistoryExpiration))
 	d.dialing[task.dest.ID()] = task
 	go func() {
 		task.run(d)
